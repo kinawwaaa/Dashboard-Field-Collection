@@ -1,0 +1,6 @@
+{
+  "name": "Dashboard Monitoring Field collection",
+  "description": "Aplikasi dashboard monitoring outstanding, kunjungan, dan pencapaian petugas Field Collection (FC) Kantor Cabang Purwakarta.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

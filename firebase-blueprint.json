@@ -1,0 +1,48 @@
+{
+  "entities": {
+    "Visit": {
+      "title": "Visit",
+      "description": "Form data for a field collection visit plan or completed visit",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "customerName": { "type": "string" },
+        "accountNumber": { "type": "string" },
+        "address": { "type": "string" },
+        "outstanding": { "type": "number" },
+        "setorPokok": { "type": "number" },
+        "pipelineType": { "type": "string" },
+        "remarks": { "type": "string" },
+        "visitDate": { "type": "string" },
+        "isRencana": { "type": "boolean" },
+        "unitId": { "type": "string" }
+      },
+      "required": ["id", "customerName", "outstanding", "pipelineType", "visitDate", "unitId"]
+    },
+    "LW325Pipeline": {
+      "title": "LW325Pipeline",
+      "description": "Pipeline registry imported from BRISIM LW325 Excel/CSV output for ongoing tracking",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "namaNasabah": { "type": "string" },
+        "nomorRekening": { "type": "string" },
+        "unitKelolaan": { "type": "string" },
+        "os": { "type": "number" },
+        "alamatRumah": { "type": "string" },
+        "uploadedAt": { "type": "string" }
+      },
+      "required": ["id", "namaNasabah", "nomorRekening", "unitKelolaan", "os", "alamatRumah"]
+    }
+  },
+  "firestore": {
+    "/visits/{visitId}": {
+      "schema": "Visit",
+      "description": "Collection of all field collection visits and plans across all Purwakarta units"
+    },
+    "/lw325_pipelines/{pipelineId}": {
+      "schema": "LW325Pipeline",
+      "description": "Stored pipeline debtors from file LW325"
+    }
+  }
+}
