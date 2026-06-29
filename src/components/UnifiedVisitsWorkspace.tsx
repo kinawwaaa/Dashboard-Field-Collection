@@ -1,4 +1,5 @@
 import React, { useState, useMemo } from 'react';
+import * as XLSX from 'xlsx';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   ArrowLeft, Activity, CheckCircle, Search, Printer, 
@@ -9,6 +10,34 @@ import { UnitFC, UNIT_CODES } from '../data';
 import { doc, setDoc, deleteDoc, getDocs, collection } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { handleFirestoreError, OperationType } from '../lib/firestore-errors';
+
+const getTodayDateStr = (): string => {
+  const d = new Date();
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+};
+
+const getIndoTodayLabel = (dateStr: string): string => {
+  if (dateStr !== getTodayDateStr()) return dateStr;
+  const d = new Date();
+  const indonesianMonths = [
+    "Januari", "Februari", "Maret", "April", "Mei", "Juni",
+    "Juli", "Agustus", "September", "Oktober", "November", "Desember"
+  ];
+  return `Hari Ini (${d.getDate()} ${indonesianMonths[d.getMonth()]})`;
+};
+
+const getIndoTodayLabelFull = (dateStr: string): string => {
+  if (dateStr !== getTodayDateStr()) return dateStr;
+  const d = new Date();
+  const indonesianMonths = [
+    "Januari", "Februari", "Maret", "April", "Mei", "Juni",
+    "Juli", "Agustus", "September", "Oktober", "November", "Desember"
+  ];
+  return `Hari Ini (${d.getDate()} ${indonesianMonths[d.getMonth()]} ${d.getFullYear()})`;
+};
 
 interface UnifiedVisitsWorkspaceProps {
   units: UnitFC[];
@@ -47,13 +76,14 @@ export const UnifiedVisitsWorkspace: React.FC<UnifiedVisitsWorkspaceProps> = ({
   const [formAddress, setFormAddress] = useState("");
   const [formOutstanding, setFormOutstanding] = useState("");
   const [formPipeline, setFormPipeline] = useState("");
-  const [formDate, setFormDate] = useState("2026-06-14");
+  const [formDate, setFormDate] = useState(getTodayDateStr());
   const [formError, setFormError] = useState("");
   const [showSuccessToast, setShowSuccessToast] = useState(false);
 
   // Local state controls for editing plans
   const [editingVisit, setEditingVisit] = useState<FCVisit | null>(null);
   const [editSetorPokok, setEditSetorPokok] = useState("");
+  const [editBunga, setEditBunga] = useState("");
   const [editRemarks, setEditRemarks] = useState("");
   const [editError, setEditError] = useState("");
   
@@ -72,18 +102,38 @@ export const UnifiedVisitsWorkspace: React.FC<UnifiedVisitsWorkspaceProps> = ({
   const [selectedExportMonth, setSelectedExportMonth] = useState("2026-06"); // Defaults to June 2026
   const [exportFormat, setExportFormat] = useState<"excel" | "pdf">("excel");
 
+  // Non-blocking iframe-safe modal confirmation states
+  const [deletingVisitState, setDeletingVisitState] = useState<FCVisit | null>(null);
+  const [isConfirmClearAllOpen, setIsConfirmClearAllOpen] = useState(false);
+
   // Retrieve flattened list of all visits for filter and search queries
   const allVisits = useMemo(() => {
     const list: (FCVisit & { unitId: string; unitName: string; fcName: string; fcPhone: string; code: string })[] = [];
+    const seenUnifiedKeys = new Set<string>();
+
     Object.entries(visits).forEach(([unitId, visitItems]) => {
       const u = units.find(unit => unit.id === unitId);
-      const unitName = u ? u.name : "UNIT";
-      const fcName = u ? u.fcName : "FC";
-      const fcPhone = u ? u.fcPhone : "";
+      // Skip if the unit/FC is deleted or inactive
+      if (!u || u.isDeleted) return;
+
+      const unitName = u.name;
+      const fcName = u.fcName;
+      const fcPhone = u.fcPhone;
       
       const code = UNIT_CODES[unitId] || "4000";
 
       (visitItems as FCVisit[]).forEach(item => {
+        const uniqueKey = (item.accountNumber && item.accountNumber !== "-")
+          ? item.accountNumber.trim()
+          : item.customerName.toLowerCase().trim();
+        const signature = `${unitId}_${uniqueKey}_${item.visitDate}_${item.isRencana ? "r" : "l"}`;
+
+        if (seenUnifiedKeys.has(signature) || seenUnifiedKeys.has(item.id)) {
+          return; // Skip duplicate item
+        }
+        seenUnifiedKeys.add(signature);
+        seenUnifiedKeys.add(item.id);
+
         list.push({
           ...item,
           unitId,
@@ -95,8 +145,61 @@ export const UnifiedVisitsWorkspace: React.FC<UnifiedVisitsWorkspaceProps> = ({
       });
     });
 
-    // Chronological order sorting
-    return list.sort((a, b) => b.visitDate.localeCompare(a.visitDate));
+    // Sort visits by putting plans at the top and newly added chronologically first
+    return list.sort((a, b) => {
+      const aRencana = a.isRencana ? 1 : 0;
+      const bRencana = b.isRencana ? 1 : 0;
+      if (bRencana !== aRencana) {
+        return bRencana - aRencana;
+      }
+
+      const getTimestamp = (item: any) => {
+        if (!item) return 0;
+        if (item.createdAt) {
+          if (typeof item.createdAt === "number") return item.createdAt;
+          if (typeof item.createdAt === "object" && typeof item.createdAt.seconds === "number") {
+            return item.createdAt.seconds * 1000;
+          }
+          if (typeof item.createdAt.toMillis === "function") {
+            return item.createdAt.toMillis();
+          }
+          const num = Number(item.createdAt);
+          if (!isNaN(num)) return num;
+        }
+        const parts = item.id.split("-");
+        if (parts.length > 0) {
+          const lastPart = parts[parts.length - 1];
+          const parsed = parseInt(lastPart, 10);
+          if (!isNaN(parsed) && parsed > 1000000) {
+            return parsed;
+          }
+        }
+        return 0;
+      };
+
+      // If both are plans, always sort by timestamp descending (newest plans first)
+      if (a.isRencana) {
+        const tsA = getTimestamp(a);
+        const tsB = getTimestamp(b);
+        if (tsA !== tsB) {
+          return tsB - tsA;
+        }
+        return b.id.localeCompare(a.id);
+      }
+
+      // For realized visits, sort by date descending (newest first)
+      const dateComparison = b.visitDate.localeCompare(a.visitDate);
+
+      if (dateComparison !== 0) return dateComparison;
+
+      const tsA = getTimestamp(a);
+      const tsB = getTimestamp(b);
+      if (tsA !== tsB) {
+        return tsB - tsA;
+      }
+
+      return b.id.localeCompare(a.id);
+    });
   }, [visits, units]);
 
   // Memoize all unique visit dates present in the records
@@ -147,10 +250,50 @@ export const UnifiedVisitsWorkspace: React.FC<UnifiedVisitsWorkspaceProps> = ({
     });
   }, [allVisits, filterUnitId, filterDate, localSearch]);
 
+  const handleOpenAddModal = () => {
+    const activeUnits = units.filter(u => !u.isDeleted);
+    if (activeUnits.length === 0) {
+      setFormError("Tidak ada petugas FC / Unit Kerja yang aktif. Silakan tambahkan Unit Kerja terlebih dahulu.");
+      setIsAddModalOpen(true);
+      return;
+    }
+
+    // Default formUnitId properly based on user's active filter or currently selected unit ID
+    if (filterUnitId !== "all" && activeUnits.some(u => u.id === filterUnitId)) {
+      setFormUnitId(filterUnitId);
+    } else {
+      if (!formUnitId || !activeUnits.some(u => u.id === formUnitId)) {
+        setFormUnitId(activeUnits[0].id);
+      }
+    }
+
+    setFormName("");
+    setFormAccount("");
+    setFormAddress("");
+    setFormOutstanding("");
+    setFormPipeline("");
+    setFormDate(getTodayDateStr());
+    setFormError("");
+    setIsAddModalOpen(true);
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
 
-    if (!formName.trim() || !formAddress.trim() || !formOutstanding || !formPipeline.trim()) {
+    const activeUnits = units.filter(u => !u.isDeleted);
+    if (activeUnits.length === 0) {
+      setFormError("Tidak ada petugas FC / Unit Kerja yang aktif.");
+      return;
+    }
+
+    // Resolve robust formUnitId selection
+    let targetUnitId = formUnitId;
+    if (!targetUnitId || !activeUnits.some(u => u.id === targetUnitId)) {
+      targetUnitId = activeUnits[0].id;
+      setFormUnitId(targetUnitId);
+    }
+
+    if (!formName.trim() || !formAddress.trim() || !formOutstanding) {
       setFormError("Kolom bertanda bintang (*) wajib diisi!");
       return;
     }
@@ -163,34 +306,35 @@ export const UnifiedVisitsWorkspace: React.FC<UnifiedVisitsWorkspaceProps> = ({
 
     // New visit block is registered under "Rencana Kunjungan" (Plan Only)
     const newVisit: FCVisit = {
-      id: `v-custom-${formUnitId}-${Date.now()}`,
-      customerName: formName,
+      id: `v-custom-${targetUnitId}-${Date.now()}`,
+      customerName: formName.trim(),
       accountNumber: formAccount.trim() || "-",
-      address: formAddress,
+      address: formAddress.trim(),
       outstanding: outstandingNum,
       setorPokok: 0, // 0 for plan-only
-      pipelineType: formPipeline,
+      pipelineType: formPipeline.trim() || "Kupedes", // supply default if empty
       remarks: "", // empty comment for plan-only
-      visitDate: formDate || "2026-06-14",
-      isRencana: true
+      visitDate: formDate || getTodayDateStr(),
+      isRencana: true,
+      createdAt: Date.now()
     };
 
     // Propagate visits harian
     setVisits(prev => ({
       ...prev,
-      [formUnitId]: [newVisit, ...(prev[formUnitId] || [])]
+      [targetUnitId]: [newVisit, ...(prev[targetUnitId] || [])]
     }));
 
     // Persist new plan in Cloud Firestore
     setDoc(doc(db, "visits", newVisit.id), {
       ...newVisit,
-      unitId: formUnitId
+      unitId: targetUnitId
     }).catch(e => handleFirestoreError(e, OperationType.WRITE, `visits/${newVisit.id}`));
 
     // Increment visit counters upon logging a plan
     setUnits(prevUnits => prevUnits.map(unit => {
-      if (unit.id === formUnitId) {
-        const isToday = formDate === "2026-06-14";
+      if (unit.id === targetUnitId) {
+        const isToday = formDate === getTodayDateStr();
         return {
           ...unit,
           cumulativeVisits: unit.cumulativeVisits + 1,
@@ -206,7 +350,7 @@ export const UnifiedVisitsWorkspace: React.FC<UnifiedVisitsWorkspaceProps> = ({
     setFormAddress("");
     setFormOutstanding("");
     setFormPipeline("");
-    setFormDate("2026-06-14");
+    setFormDate(getTodayDateStr());
     setFormError("");
     setIsAddModalOpen(false);
 
@@ -224,9 +368,16 @@ export const UnifiedVisitsWorkspace: React.FC<UnifiedVisitsWorkspaceProps> = ({
 
     const setorPokokNum = parseFloat(editSetorPokok) || 0;
     if (setorPokokNum < 0) {
-      setEditError("Nominal setoran tidak boleh negatif!");
+      setEditError("Nominal Pokok + Alih Tagih tidak boleh negatif!");
       return;
     }
+
+    const bungaNum = editBunga.trim() ? parseFloat(editBunga) : undefined;
+    if (bungaNum !== undefined && (isNaN(bungaNum) || bungaNum < 0)) {
+      setEditError("Nominal Bunga tidak boleh negatif!");
+      return;
+    }
+
     if (!editRemarks.trim()) {
       setEditError("Silakan tulis keterangan/hasil lengkap kunjungan!");
       return;
@@ -245,7 +396,7 @@ export const UnifiedVisitsWorkspace: React.FC<UnifiedVisitsWorkspaceProps> = ({
       return;
     }
 
-    // Determine financial impact
+    // Determine financial impact (only for Pokok + AT per criteria)
     const originalPayment = editingVisit.setorPokok || 0;
     const paymentDiff = setorPokokNum - originalPayment;
 
@@ -253,12 +404,18 @@ export const UnifiedVisitsWorkspace: React.FC<UnifiedVisitsWorkspaceProps> = ({
     setVisits(prev => {
       const updatedList = (prev[foundUnitId] || []).map(v => {
         if (v.id === editingVisit.id) {
-          return {
+          const updatedItem: FCVisit = {
             ...v,
             setorPokok: setorPokokNum,
             remarks: editRemarks.trim(),
             isRencana: false // transitions visit status to COMPLETED (Terlaksana)
           };
+          if (bungaNum !== undefined) {
+            updatedItem.bunga = bungaNum;
+          } else {
+            delete updatedItem.bunga;
+          }
+          return updatedItem;
         }
         return v;
       });
@@ -269,20 +426,24 @@ export const UnifiedVisitsWorkspace: React.FC<UnifiedVisitsWorkspaceProps> = ({
     });
 
     // Write edited visit document to Firestore
-    const updatedVisit = {
+    const updatedVisit: FCVisit = {
       ...editingVisit,
       setorPokok: setorPokokNum,
       remarks: editRemarks.trim(),
       isRencana: false,
-      unitId: foundUnitId
+      unitId: foundUnitId as any
     };
+    if (bungaNum !== undefined) {
+      updatedVisit.bunga = bungaNum;
+    }
+
     setDoc(doc(db, "visits", editingVisit.id), updatedVisit)
       .catch(e => handleFirestoreError(e, OperationType.WRITE, `visits/${editingVisit.id}`));
 
-    // Update parent counters with money differences
+    // Update parent counters with money differences (exclusive of interest/bunga)
     setUnits(prevUnits => prevUnits.map(unit => {
       if (unit.id === foundUnitId) {
-        const isToday = editingVisit.visitDate === "2026-06-14";
+        const isToday = editingVisit.visitDate === getTodayDateStr();
         return {
           ...unit,
           cumulativePayments: Math.max(0, unit.cumulativePayments + paymentDiff),
@@ -297,6 +458,7 @@ export const UnifiedVisitsWorkspace: React.FC<UnifiedVisitsWorkspaceProps> = ({
     // Reset modals state
     setEditingVisit(null);
     setEditSetorPokok("");
+    setEditBunga("");
     setEditRemarks("");
     setEditError("");
 
@@ -307,10 +469,13 @@ export const UnifiedVisitsWorkspace: React.FC<UnifiedVisitsWorkspaceProps> = ({
     }, 4000);
   };
 
-  const handleDeleteVisit = async (visitToDelete: FCVisit) => {
-    if (!window.confirm(`Apakah Anda yakin ingin menghapus kunjungan nasabah "${visitToDelete.customerName}"?`)) {
-      return;
-    }
+  const handleDeleteVisitClick = (visitToDelete: FCVisit) => {
+    setDeletingVisitState(visitToDelete);
+  };
+
+  const confirmDeleteVisit = async () => {
+    if (!deletingVisitState) return;
+    const visitToDelete = deletingVisitState;
     try {
       // Find the unit id that has this visit
       let foundUnitId = "";
@@ -321,13 +486,26 @@ export const UnifiedVisitsWorkspace: React.FC<UnifiedVisitsWorkspaceProps> = ({
       });
 
       if (!foundUnitId) {
-        alert("Unit kunjungan tidak diidentifikasi!");
+        console.error("Unit kunjungan tidak diidentifikasi!");
+        setDeletingVisitState(null);
         return;
       }
 
       // Delete from Firestore
       await deleteDoc(doc(db, "visits", visitToDelete.id))
         .catch(e => handleFirestoreError(e, OperationType.DELETE, `visits/${visitToDelete.id}`));
+
+      // Update deleted IDs set in localStorage so mock list doesn't restore it
+      const deletedIdsStr = localStorage.getItem("visits_deleted_ids") || "[]";
+      try {
+        const deletedIds = JSON.parse(deletedIdsStr);
+        if (!deletedIds.includes(visitToDelete.id)) {
+          deletedIds.push(visitToDelete.id);
+          localStorage.setItem("visits_deleted_ids", JSON.stringify(deletedIds));
+        }
+      } catch (err) {
+        console.error("Gagal memperbarui daftar ID terhapus:", err);
+      }
 
       // Update local setVisits
       setVisits(prev => {
@@ -342,7 +520,7 @@ export const UnifiedVisitsWorkspace: React.FC<UnifiedVisitsWorkspaceProps> = ({
       const originalPayment = visitToDelete.setorPokok || 0;
       setUnits(prevUnits => prevUnits.map(unit => {
         if (unit.id === foundUnitId) {
-          const isToday = visitToDelete.visitDate === "2026-06-14";
+          const isToday = visitToDelete.visitDate === getTodayDateStr();
           return {
             ...unit,
             cumulativePayments: Math.max(0, unit.cumulativePayments - originalPayment),
@@ -356,15 +534,18 @@ export const UnifiedVisitsWorkspace: React.FC<UnifiedVisitsWorkspaceProps> = ({
 
     } catch (e) {
       console.error("Gagal menghapus kunjungan:", e);
-      alert("Error: Gagal menghapus data kunjungan dari server.");
+    } finally {
+      setDeletingVisitState(null);
     }
   };
 
-  const handleClearAllVisits = async () => {
-    if (!window.confirm("Apakah Anda yakin ingin menghapus/mengosongkan SELURUH data riwayat kunjungan dari database? Tindakan ini tidak dapat dibatalkan dan akan menghapus semua riwayat yang telah diisi oleh tim FC.")) {
-      return;
-    }
+  const handleClearAllVisitsClick = () => {
+    setIsConfirmClearAllOpen(true);
+  };
+
+  const confirmClearAllVisits = async () => {
     try {
+      localStorage.setItem("visits_cleared", "true");
       const visitsColRef = collection(db, "visits");
       const querySnapshot = await getDocs(visitsColRef).catch(e => handleFirestoreError(e, OperationType.GET, "visits"));
       if (querySnapshot && querySnapshot.docs.length > 0) {
@@ -388,10 +569,10 @@ export const UnifiedVisitsWorkspace: React.FC<UnifiedVisitsWorkspaceProps> = ({
         todayPayments: 0
       })));
 
-      alert("Seluruh data kunjungan berhasil dikosongkan dari database!");
     } catch (e) {
       console.error("Gagal mengosongkan data kunjungan:", e);
-      alert("Error: Gagal mengosongkan data kunjungan dari server.");
+    } finally {
+      setIsConfirmClearAllOpen(false);
     }
   };
 
@@ -401,7 +582,7 @@ export const UnifiedVisitsWorkspace: React.FC<UnifiedVisitsWorkspaceProps> = ({
 
     // Filter by date range type
     let exportLabel = "KESELURUHAN";
-    let targetDate = selectedExportDate || (uniqueDates[0] || "2026-06-14");
+    let targetDate = selectedExportDate || (uniqueDates[0] || getTodayDateStr());
     let targetMonth = selectedExportMonth || "2026-06";
 
     if (exportRangeType === "date") {
@@ -435,55 +616,381 @@ export const UnifiedVisitsWorkspace: React.FC<UnifiedVisitsWorkspaceProps> = ({
     }
 
     if (exportFormat === "excel") {
-      // Create clean tab-separated files for Excel compatibility
-      const headers = [
-        "No",
-        "Tanggal Visit",
-        "Nama Unit Kerja",
-        "Kode Unit",
-        "Petugas FC",
-        "Nama Nasabah / Debitur",
-        "Nomor Rekening",
-        "Outstanding (OS) Nasabah",
-        "Nominal Setoran Hasil",
-        "Tipe Pipeline",
-        "Status Kunjungan",
-        "Alamat Rumah Debitur",
-        "Keterangan/Informasi Hasil Kunjungan"
-      ];
-      let tsv = headers.join("\t") + "\n";
-      filtered.forEach((v, i) => {
-        const row = [
-          i + 1,
-          v.visitDate,
-          v.unitName.replace(" PURWAKARTA", ""),
-          v.code,
-          v.fcName,
-          v.customerName,
-          v.accountNumber || "-",
-          v.outstanding,
-          v.setorPokok,
-          v.pipelineType,
-          v.isRencana ? "Rencana Kunjungan" : "Terlaksana",
-          v.address.replace(/\r?\n|\r/g, " "),
-          (v.remarks || "-").replace(/\r?\n|\r/g, " ")
-        ];
-        tsv += row.map(val => {
-          if (typeof val === "string") {
-            return `"${val.replace(/"/g, '""')}"`;
-          }
-          return val;
-        }).join("\t") + "\n";
+      // 1. Calculate General KPIs for selection
+      const totalVisits = filtered.length;
+      const totalExecuted = filtered.filter(v => !v.isRencana).length;
+      const totalSetoranAll = filtered.reduce((sum, v) => sum + (v.setorPokok || 0), 0);
+      const totalOutstandingAll = filtered.reduce((sum, v) => sum + (v.outstanding || 0), 0);
+
+      // 2. Performance and Collections of Active FCs in current selection
+      const activeUnitsList = units.filter(u => !u.isDeleted);
+      const fcPerformanceList = activeUnitsList.map(unit => {
+        const fcVisits = filtered.filter(v => v.unitId === unit.id);
+        const fcExecutedVisits = fcVisits.filter(v => !v.isRencana);
+        const fcTotalSetoran = fcVisits.reduce((sum, v) => sum + (v.setorPokok || 0), 0);
+        
+        let rank: 'A' | 'B' | 'C' | 'D' = 'D';
+        if (fcTotalSetoran > 150000000) rank = 'A';
+        else if (fcTotalSetoran >= 100000000) rank = 'B';
+        else if (fcTotalSetoran >= 50000000) rank = 'C';
+
+        return {
+          fcName: unit.fcName,
+          unitName: unit.name.replace(" PURWAKARTA", ""),
+          code: UNIT_CODES[unit.id] || "4000",
+          visitCount: fcVisits.length,
+          executedCount: fcExecutedVisits.length,
+          totalSetoran: fcTotalSetoran,
+          rank
+        };
+      }).sort((a, b) => b.totalSetoran - a.totalSetoran);
+
+      const maxFCPayment = Math.max(...fcPerformanceList.map(item => item.totalSetoran), 1);
+
+      // 3. Daily Payment Trend
+      const uniqueExportDates = Array.from(new Set(filtered.map(v => v.visitDate))).sort();
+      const dailyTrendList = uniqueExportDates.map(dateStr => {
+        const dateVisits = filtered.filter(v => v.visitDate === dateStr);
+        const totalSetor = dateVisits.reduce((sum, v) => sum + (v.setorPokok || 0), 0);
+        return {
+          date: dateStr,
+          totalSetor,
+          visitCount: dateVisits.length
+        };
       });
 
-      const blob = new Blob([tsv], { type: "application/vnd.ms-excel;charset=utf-8;" });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.setAttribute("download", `Laporan_Monitoring_FC_${exportRangeType === 'all' ? 'All' : exportRangeType === 'date' ? targetDate : targetMonth}.xls`);
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
+      const maxDayPayment = Math.max(...dailyTrendList.map(item => item.totalSetor), 1);
+
+      // 4. Raw Payments dataset
+      const paymentVisits = filtered.filter(v => (v.setorPokok || 0) > 0);
+
+      // 5. Generate Multi-Sheet Workbook using SheetJS (XLSX)
+      const wb = XLSX.utils.book_new();
+
+      // Sheet 1 Data: grafik total pembayaran (AOA format)
+      const sheet1Data: any[][] = [
+        ["PT BANK RAKYAT INDONESIA (PERSERO) Tbk"],
+        ["CABANG PURWAKARTA - MONITORING FIELD COLLECTION"],
+        ["GRAFIK KERJA KOLEKTIF & TOTAL PEMBAYARAN"],
+        [`Filter / Periode Cetak: ${exportLabel}`],
+        [],
+        ["RINGKASAN EKSEKUTIF / KPI KOLEKTIF"],
+        ["Indikator Kinerja", "Nilai / Jumlah", "Persentase / Info", "Catatan Kinerja"],
+        ["Total Realisasi Setoran Hasil", formatRupiah(totalSetoranAll), "100%", "Akumulasi pembayaran yang berhasil ditagih"],
+        ["Total Rencana & Realisasi Kunjungan", totalVisits, "-", "Total keseluruhan agenda visit"],
+        ["Kunjungan Terlaksana (Realisasi)", totalExecuted, `${totalVisits ? ((totalExecuted / totalVisits) * 100).toFixed(1) : 0}%`, "Total visit berstatus Kunjungan Selesai"],
+        ["Total Outstanding Debitur Kelolaan", formatRupiah(totalOutstandingAll), "-", "Kekuatan OS portofolio sasaran"],
+        [],
+        ["TREN REALISASI PEMBAYARAN HARIAN (GRAFIK KERJA KOLEKTIF)"],
+        ["Tanggal Pembayaran", "Jumlah Kunjungan", "Total Realisasi Pembayaran (Rp)", "Persentase Kontribusi (%)", "Visual Tren Grafik"]
+      ];
+
+      dailyTrendList.forEach(day => {
+        const pct = (day.totalSetor / maxDayPayment) * 100;
+        
+        // Solid vertical unicode height comparison character representation
+        let barChar = " ";
+        if (pct >= 85) barChar = "█";
+        else if (pct >= 70) barChar = "▇";
+        else if (pct >= 55) barChar = "▆";
+        else if (pct >= 40) barChar = "▅";
+        else if (pct >= 25) barChar = "▄";
+        else if (pct >= 12) barChar = "▃";
+        else if (pct >= 5) barChar = "▂";
+        else barChar = " ";
+        const trendCharString = barChar.repeat(15);
+
+        sheet1Data.push([
+          day.date,
+          day.visitCount,
+          formatRupiah(day.totalSetor),
+          parseFloat(pct.toFixed(2)),
+          `${trendCharString} ${pct.toFixed(1)}%`
+        ]);
+      });
+
+      // 3b. Append a magnificent 2D Cell-Based Column Chart for Daily Trend
+      sheet1Data.push([]);
+      sheet1Data.push(["█ CHART VISUALISASI KOLOM (2D COLUMN CHART TREN PEMBAYARAN HARIAN)"]);
+      sheet1Data.push(["Tinggi bar (██) merepresentasikan kontribusi pembayaran harian terhadap setoran maksimum"]);
+      sheet1Data.push([]);
+
+      for (let level = 10; level >= 1; level--) {
+        const rowLabel = `    ${level * 10}% | `;
+        const rowCells = [rowLabel];
+        dailyTrendList.forEach(day => {
+          const pct = (day.totalSetor / maxDayPayment) * 100;
+          const blocks = Math.round(pct / 10);
+          if (blocks >= level) {
+            rowCells.push("   ████   ");
+          } else {
+            rowCells.push("");
+          }
+        });
+        sheet1Data.push(rowCells);
+      }
+
+      const axisLineRow = ["        +"];
+      dailyTrendList.forEach(() => axisLineRow.push("----------"));
+      sheet1Data.push(axisLineRow);
+
+      const axisLabelRow = ["  Tanggal |"];
+      dailyTrendList.forEach(day => {
+        const parts = day.date.split("-");
+        const dayLabel = parts.length === 3 ? `${parts[2]}/${parts[1]}` : day.date;
+        axisLabelRow.push(`  ${dayLabel}  `);
+      });
+      sheet1Data.push(axisLabelRow);
+      sheet1Data.push([]);
+
+      const ws1 = XLSX.utils.aoa_to_sheet(sheet1Data);
+      ws1['!cols'] = [
+        { wch: 35 }, // Indikator / Tanggal
+        { wch: 20 }, // Nilai / Jumlah Kunjungan
+        { wch: 30 }, // Info / Total Rupiah
+        { wch: 25 }, // Persentase %
+        { wch: 40 }  // Visual Tren
+      ];
+
+      // Sheet 1b Data: grafik komparasi unit (AOA format representasi bento bar chart)
+      const unitPerformanceExport = activeUnitsList.map(unit => {
+        const fcVisits = filtered.filter(v => v.unitId === unit.id);
+        const fcTotalSetoran = fcVisits.reduce((sum, v) => sum + (v.setorPokok || 0), 0);
+        return {
+          unitName: unit.name.replace(" PURWAKARTA", ""),
+          code: UNIT_CODES[unit.id] || "4000",
+          fcName: unit.fcName,
+          totalSetoran: fcTotalSetoran
+        };
+      }).sort((a, b) => b.totalSetoran - a.totalSetoran);
+
+      const maxUnitPayment = Math.max(...unitPerformanceExport.map(item => item.totalSetoran), 1);
+
+      const sheetGrafikUnitData: any[][] = [
+        ["PT BANK RAKYAT INDONESIA (PERSERO) Tbk"],
+        ["CABANG PURWAKARTA - MONITORING FIELD COLLECTION"],
+        ["GRAFIK KOMPARASI TOTAL SETORAN PER UNIT KERJA"],
+        [`Filter / Periode Cetak: ${exportLabel}`],
+        [],
+        ["SUMMARY KINERJA AREA (KOMPARASI UNIT)"],
+        ["Metrik Unit", "Unit Terkait", "Total Setoran (Rp)", "Keterangan"],
+        ["Unit Penyetoran Tertinggi (Max)", unitPerformanceExport[0]?.unitName || "-", formatRupiah(unitPerformanceExport[0]?.totalSetoran || 0), "Puncak setoran di cabang saat ini"],
+        ["Rata-Rata Penyetoran per Unit", "Unit Rata-rata", formatRupiah(totalSetoranAll / (activeUnitsList.length || 1)), "Rata-rata kinerja sebaran unit kerja"],
+        [],
+        ["KOMPARASI DISTRIBUSI SETORAN (GRAFIK UNIT JUNI 2026)"],
+        ["Rank", "Nama Unit Kerja", "Kode Unit", "Petugas FC (Penagih)", "Total Setoran Hasil (Rp)", "Persentase Kontribusi (%)", "Visual Rentang Grafik Komparasi"]
+      ];
+
+      unitPerformanceExport.forEach((item, index) => {
+        const pct = totalSetoranAll > 0 ? (item.totalSetoran / totalSetoranAll) * 100 : 0;
+        const normalizedBarPercent = maxUnitPayment > 0 ? (item.totalSetoran / maxUnitPayment) * 100 : 0;
+        
+        let barChar = " ";
+        if (normalizedBarPercent >= 85) barChar = "█";
+        else if (normalizedBarPercent >= 70) barChar = "▇";
+        else if (normalizedBarPercent >= 55) barChar = "▆";
+        else if (normalizedBarPercent >= 40) barChar = "▅";
+        else if (normalizedBarPercent >= 25) barChar = "▄";
+        else if (normalizedBarPercent >= 12) barChar = "▃";
+        else if (normalizedBarPercent >= 5) barChar = "▂";
+        else barChar = " ";
+        const barCharString = barChar.repeat(15);
+        
+        sheetGrafikUnitData.push([
+          index + 1,
+          item.unitName,
+          item.code,
+          item.fcName,
+          formatRupiah(item.totalSetoran),
+          parseFloat(pct.toFixed(2)),
+          `${barCharString} ${normalizedBarPercent.toFixed(1)}%`
+        ]);
+      });
+
+      // 4b. Append a magnificent 2D Cell-Based Column Chart for Unit Performance comparison
+      sheetGrafikUnitData.push([]);
+      sheetGrafikUnitData.push(["█ CHART VISUALISASI KOLOM (2D COLUMN CHART KOMPARASI TOTAL SETORAN UNIT)"]);
+      sheetGrafikUnitData.push(["Tinggi bar (██) merepresentasikan performa relatif antar Unit Kerja"]);
+      sheetGrafikUnitData.push([]);
+
+      for (let level = 10; level >= 1; level--) {
+        const rowLabel = `    ${level * 10}% | `;
+        const rowCells = [rowLabel];
+        unitPerformanceExport.forEach(item => {
+          const pct = (item.totalSetoran / maxUnitPayment) * 100;
+          const blocks = Math.round(pct / 10);
+          if (blocks >= level) {
+            rowCells.push("   ████   ");
+          } else {
+            rowCells.push("");
+          }
+        });
+        sheetGrafikUnitData.push(rowCells);
+      }
+
+      const axisUnitLineRow = ["        +"];
+      unitPerformanceExport.forEach(() => axisUnitLineRow.push("----------"));
+      sheetGrafikUnitData.push(axisUnitLineRow);
+
+      const axisUnitLabelRow = ["     Unit |"];
+      unitPerformanceExport.forEach(item => {
+        const compactUnitName = item.unitName.substring(0, 6).toUpperCase();
+        axisUnitLabelRow.push(`  ${compactUnitName}  `);
+      });
+      sheetGrafikUnitData.push(axisUnitLabelRow);
+      sheetGrafikUnitData.push([]);
+
+      const wsGrafikUnit = XLSX.utils.aoa_to_sheet(sheetGrafikUnitData);
+      wsGrafikUnit['!cols'] = [
+        { wch: 8 },   // Rank
+        { wch: 25 },  // Unit Name
+        { wch: 12 },  // Kode Unit
+        { wch: 25 },  // FC Name
+        { wch: 30 },  // Total Setoran
+        { wch: 22 },  // Persentase %
+        { wch: 45 }   // Visual bars
+      ];
+
+      // Sheet 2 Data: data pembayaran nasabah
+      const sheet2Data: any[][] = [
+        ["PT BANK RAKYAT INDONESIA (PERSERO) Tbk"],
+        ["DAFTAR DATA REALISASI PEMBAYARAN DEBITUR KELOLAAN FIELD COLLECTION"],
+        [`Periode Laporan: ${exportLabel}`],
+        [],
+        ["No", "Tanggal Setor", "Nama Nasabah / Debitur", "Nomor Rekening", "Unit Kerja Kelolaan", "Kode Unit", "Petugas FC (Penagih)", "Jumlah Setoran Hasil (Rp)", "Tipe Pipeline", "Informasi & Keterangan Hasil Kunjungan"]
+      ];
+
+      if (paymentVisits.length === 0) {
+        sheet2Data.push(["Tidak ada data pembayaran nasabah yang tersaring pada pilihan filter ini."]);
+      } else {
+        paymentVisits.forEach((v, index) => {
+          sheet2Data.push([
+            index + 1,
+            v.visitDate,
+            v.customerName,
+            v.accountNumber || "-",
+            v.unitName.replace(" PURWAKARTA", ""),
+            v.code,
+            v.fcName,
+            formatRupiah(v.setorPokok || 0),
+            v.pipelineType || "-",
+            v.remarks || "-"
+          ]);
+        });
+      }
+
+      const ws2 = XLSX.utils.aoa_to_sheet(sheet2Data);
+      ws2['!cols'] = [
+        { wch: 6 },   // No
+        { wch: 15 },  // Tanggal
+        { wch: 28 },  // Nama
+        { wch: 20 },  // Norek
+        { wch: 24 },  // Unit
+        { wch: 12 },  // Kode Unit
+        { wch: 25 },  // FC
+        { wch: 26 },  // Jumlah Setoran
+        { wch: 15 },  // Pipeline
+        { wch: 45 }   // Keterangan
+      ];
+
+      // Sheet 3 Data: data kunjungan FC
+      const sheet3Data: any[][] = [
+        ["PT BANK RAKYAT INDONESIA (PERSERO) Tbk"],
+        ["LAPORAN INTEGRAL DATA KUNJUNGAN PETUGAS FIELD COLLECTION DIREKAP"],
+        [`Periode Laporan: ${exportLabel}`],
+        [],
+        ["No", "Kategori Aktivitas", "Tanggal Visit", "Nama Unit Kerja", "Kode Unit", "Petugas FC", "Nama Nasabah / Debitur", "Nomor Rekening", "Outstanding (OS) Nasabah", "Nominal Setoran Hasil (Rp)", "Tipe Pipeline", "Alamat Rumah Debitur", "Keterangan Komitmen Hasil Kunjungan"]
+      ];
+
+      if (filtered.length === 0) {
+        sheet3Data.push(["Tidak ada data kunjungan yang tercatat pada filter ini."]);
+      } else {
+        filtered.forEach((v, index) => {
+          sheet3Data.push([
+            index + 1,
+            v.isRencana ? "RENCANA KUNJUNGAN" : "REALISASI KUNJUNGAN",
+            v.visitDate,
+            v.unitName.replace(" PURWAKARTA", ""),
+            v.code,
+            v.fcName,
+            v.customerName,
+            v.accountNumber || "-",
+            formatRupiah(v.outstanding || 0),
+            formatRupiah(v.setorPokok || 0),
+            v.pipelineType || "-",
+            v.address || "-",
+            v.remarks || "-"
+          ]);
+        });
+      }
+
+      const ws3 = XLSX.utils.aoa_to_sheet(sheet3Data);
+      ws3['!cols'] = [
+        { wch: 6 },   // No
+        { wch: 24 },  // Kategori
+        { wch: 15 },  // Tanggal
+        { wch: 24 },  // Unit Kerja
+        { wch: 12 },  // Kode
+        { wch: 25 },  // FC Name
+        { wch: 28 },  // Nasabah
+        { wch: 20 },  // Rekening
+        { wch: 25 },  // OS
+        { wch: 25 },  // Setor
+        { wch: 15 },  // Pipeline
+        { wch: 35 },  // Alamat
+        { wch: 50 }   // Ket
+      ];
+
+      // Sheet 4 Data: ranking FC
+      const sheet4Data: any[][] = [
+        ["PT BANK RAKYAT INDONESIA (PERSERO) Tbk"],
+        ["PERINGKAT KINERJA INDIVIDUAL PETUGAS FIELD COLLECTION (LEADERBOARD)"],
+        [`Periode Laporan: ${exportLabel}`],
+        [],
+        ["Rank", "Nama Petugas FC", "Unit Kerja Kelolaan", "Kode Unit", "Total Agenda Kunjungan", "Kunjungan Selesai", "Total Realisasi Setoran Collection (Rp)", "Kategori Kinerja (Rank)", "Kontribusi Kinerja (%)", "Visual Kontribusi Leaderboard"]
+      ];
+
+      fcPerformanceList.forEach((fc, index) => {
+        const pct = (fc.totalSetoran / maxFCPayment) * 100;
+        const barBlockCount = Math.min(20, Math.max(0, Math.round(pct / 5)));
+        const barCharString = "■".repeat(barBlockCount) + "░".repeat(20 - barBlockCount);
+        sheet4Data.push([
+          index + 1,
+          fc.fcName,
+          fc.unitName,
+          fc.code,
+          fc.visitCount,
+          fc.executedCount,
+          formatRupiah(fc.totalSetoran || 0),
+          `Rank ${fc.rank}`,
+          parseFloat(pct.toFixed(2)),
+          `${barCharString} ${pct.toFixed(0)}%`
+        ]);
+      });
+
+      const ws4 = XLSX.utils.aoa_to_sheet(sheet4Data);
+      ws4['!cols'] = [
+        { wch: 8 },   // Rank
+        { wch: 25 },  // FC Name
+        { wch: 24 },  // Unit
+        { wch: 12 },  // Kode Unit
+        { wch: 22 },  // Total Agenda
+        { wch: 20 },  // Selesai
+        { wch: 35 },  // Total setoran
+        { wch: 22 },  // Rank label
+        { wch: 22 },  // Kontribusi
+        { wch: 30 }   // Visual bars
+      ];
+
+      // Add to workbook
+      XLSX.utils.book_append_sheet(wb, ws3, "data kunjungan FC");
+      XLSX.utils.book_append_sheet(wb, ws4, "ranking FC");
+      XLSX.utils.book_append_sheet(wb, ws2, "data pembayaran nasabah");
+
+      // Save workbook
+      const safeLabel = exportRangeType === 'all' ? 'Semua' : exportRangeType === 'date' ? targetDate : targetMonth;
+      XLSX.writeFile(wb, `Laporan_Monitoring_FC_${safeLabel}.xlsx`);
+
       setIsExportModalOpen(false);
     } else {
       // PDF print format
@@ -663,18 +1170,29 @@ export const UnifiedVisitsWorkspace: React.FC<UnifiedVisitsWorkspaceProps> = ({
                 </h3>
               </div>
 
-              <button
-                onClick={() => setIsExportModalOpen(true)}
-                className="inline-flex items-center space-x-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[10px] px-4 py-2.5 rounded-xl shadow cursor-pointer uppercase tracking-wider transition-all self-stretch sm:self-auto justify-center"
-                id="btn-export-field-visits"
-              >
-                <Printer className="w-3.5 h-3.5" />
-                <span>Ekspor Data Kunjungan</span>
-              </button>
+              <div className="flex flex-col sm:flex-row items-center gap-2 w-full sm:w-auto">
+                <button
+                  onClick={handleClearAllVisitsClick}
+                  className="inline-flex items-center space-x-2 bg-rose-600 hover:bg-rose-700 text-white font-bold text-[10px] px-4 py-2.5 rounded-xl shadow cursor-pointer uppercase tracking-wider transition-all w-full sm:w-auto justify-center"
+                  id="btn-clear-field-visits"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Kosongkan Kunjungan</span>
+                </button>
+
+                <button
+                  onClick={() => setIsExportModalOpen(true)}
+                  className="inline-flex items-center space-x-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[10px] px-4 py-2.5 rounded-xl shadow cursor-pointer uppercase tracking-wider transition-all w-full sm:w-auto justify-center"
+                  id="btn-export-field-visits"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>Ekspor Data Kunjungan</span>
+                </button>
+              </div>
             </div>
 
             {/* Filtering options selectors with Rencana Baru Compact Card Trigger */}
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-4 items-end">
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4 items-end">
               
               {/* Opsi dropdown filter unit */}
               <div>
@@ -688,11 +1206,11 @@ export const UnifiedVisitsWorkspace: React.FC<UnifiedVisitsWorkspaceProps> = ({
                   id="filter-unit-dropdown"
                 >
                   <option value="all">Semua</option>
-                  {units.map((unit) => {
+                  {units.filter((unit) => !unit.isDeleted).map((unit) => {
                      const { cleanName } = getUnitDisplayInfo(unit);
                      return (
                        <option key={unit.id} value={unit.id}>
-                         🏦 {cleanName.replace(" PURWAKARTA", "")} - (FC: {unit.fcName})
+                         👤 {unit.fcName} - (Unit: {cleanName.replace(" PURWAKARTA", "")})
                        </option>
                      );
                   })}
@@ -712,9 +1230,9 @@ export const UnifiedVisitsWorkspace: React.FC<UnifiedVisitsWorkspaceProps> = ({
                 >
                   <option value="all">Semua</option>
                   {uniqueDates.map((dateStr) => (
-                    <option key={dateStr} value={dateStr}>
-                      🗓️ {dateStr === "2026-06-14" ? `Hari Ini (14 Juni)` : dateStr}
-                    </option>
+                     <option key={dateStr} value={dateStr}>
+                       🗓️ {getIndoTodayLabel(dateStr)}
+                     </option>
                   ))}
                 </select>
               </div>
@@ -753,7 +1271,7 @@ export const UnifiedVisitsWorkspace: React.FC<UnifiedVisitsWorkspaceProps> = ({
                 </label>
                 <button
                   type="button"
-                  onClick={() => setIsAddModalOpen(true)}
+                  onClick={handleOpenAddModal}
                   className="w-full flex items-center justify-center space-x-1.5 bg-[#F7941D] hover:bg-opacity-90 text-white font-extrabold py-2.5 rounded-xl border border-transparent shadow-sm active:scale-95 transition-all cursor-pointer text-xs uppercase tracking-wider"
                   id="btn-add-plans-mod-box"
                 >
@@ -842,7 +1360,7 @@ export const UnifiedVisitsWorkspace: React.FC<UnifiedVisitsWorkspaceProps> = ({
                 <tbody className="divide-y divide-slate-100 bg-white text-slate-700">
                   {searchedFilteredVisits.length > 0 ? (
                     searchedFilteredVisits.map((visit) => {
-                      const isTodayVisit = visit.visitDate === "2026-06-14";
+                      const isTodayVisit = visit.visitDate === getTodayDateStr();
                       const isRencana = !!visit.isRencana;
                       return (
                         <tr 
@@ -866,11 +1384,6 @@ export const UnifiedVisitsWorkspace: React.FC<UnifiedVisitsWorkspaceProps> = ({
                                   return visit.visitDate;
                                 })()}
                               </span>
-                              {isTodayVisit && (
-                                <span className="text-[8px] bg-emerald-500 text-white font-extrabold mt-1 px-1.5 py-0.2 rounded uppercase tracking-wider z-10 animate-pulse">
-                                  Hari ini FC
-                                </span>
-                              )}
                             </div>
                           </td>
 
@@ -921,20 +1434,40 @@ export const UnifiedVisitsWorkspace: React.FC<UnifiedVisitsWorkspaceProps> = ({
                                 OS: <span className="font-mono font-bold text-slate-900 block">{formatRupiah(visit.outstanding)}</span>
                               </div>
                               
-                              <div className="pt-0.5">
+                              <div className="pt-0.5 space-y-1">
                                 {isRencana ? (
                                   <span className="inline-flex items-center space-x-1 bg-amber-50 text-amber-700 border border-amber-200 px-2 py-0.5 rounded-lg text-[9px] font-bold uppercase font-sans">
                                     <span>Rencana • Rp 0</span>
                                   </span>
-                                ) : visit.setorPokok > 0 ? (
-                                  <div className="inline-flex items-center space-x-1 bg-emerald-50 text-emerald-800 border border-emerald-100 px-2.5 py-0.5 rounded-lg font-bold">
-                                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>
-                                    <span className="font-mono">{formatRupiah(visit.setorPokok)}</span>
-                                  </div>
                                 ) : (
-                                  <span className="inline-flex items-center space-x-1 bg-slate-100 text-slate-650 border border-slate-200 px-2 py-0.5 rounded-lg text-[9px] font-bold uppercase font-sans">
-                                    <span>Tidak Menyeter</span>
-                                  </span>
+                                  <>
+                                    {visit.setorPokok > 0 ? (
+                                      <div className="flex flex-col gap-0.5">
+                                        <div className="inline-flex items-center space-x-1 bg-emerald-50 text-emerald-800 border border-emerald-100 px-2 py-0.5 rounded-lg font-bold w-fit text-[10.5px]">
+                                          <span className="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>
+                                          <span className="font-mono">Pokok: {formatRupiah(visit.setorPokok)}</span>
+                                        </div>
+                                        {visit.bunga !== undefined && visit.bunga > 0 && (
+                                          <div className="inline-flex items-center space-x-1 bg-blue-50 text-blue-800 border border-blue-105 px-2 py-0.5 rounded-lg text-[10px] font-bold w-fit">
+                                            <span className="h-1.5 w-1.5 rounded-full bg-blue-400"></span>
+                                            <span className="font-mono">Bunga: {formatRupiah(visit.bunga)}</span>
+                                          </div>
+                                        )}
+                                      </div>
+                                    ) : (
+                                      <div className="flex flex-col gap-1">
+                                        <span className="inline-flex items-center space-x-1 bg-slate-100 text-slate-650 border border-slate-200 px-2 py-0.5 rounded-lg text-[9px] font-bold uppercase font-sans w-fit">
+                                          <span>Tidak Menyeter</span>
+                                        </span>
+                                        {visit.bunga !== undefined && visit.bunga > 0 && (
+                                          <div className="inline-flex items-center space-x-1 bg-blue-50 text-blue-800 border border-blue-105 px-2 py-0.5 rounded-lg text-[10px] font-bold w-fit">
+                                            <span className="h-1.5 w-1.5 rounded-full bg-blue-400"></span>
+                                            <span className="font-mono">Bunga: {formatRupiah(visit.bunga)}</span>
+                                          </div>
+                                        )}
+                                      </div>
+                                    )}
+                                  </>
                                 )}
                               </div>
                             </div>
@@ -970,6 +1503,7 @@ export const UnifiedVisitsWorkspace: React.FC<UnifiedVisitsWorkspaceProps> = ({
                                 onClick={() => {
                                   setEditingVisit(visit);
                                   setEditSetorPokok(visit.setorPokok > 0 ? visit.setorPokok.toString() : "");
+                                  setEditBunga(visit.bunga && visit.bunga > 0 ? visit.bunga.toString() : "");
                                   setEditRemarks(visit.remarks);
                                   setEditError("");
                                 }}
@@ -982,7 +1516,7 @@ export const UnifiedVisitsWorkspace: React.FC<UnifiedVisitsWorkspaceProps> = ({
                                 {isRencana ? "Hasil Kunjungan" : "Edit Hasil"}
                               </button>
                               <button
-                                onClick={() => handleDeleteVisit(visit)}
+                                onClick={() => handleDeleteVisitClick(visit)}
                                 className="p-2 bg-rose-50 hover:bg-rose-100 text-rose-600 rounded-xl border border-rose-200/50 transition-all cursor-pointer inline-flex items-center"
                                 title="Hapus Kunjungan"
                               >
@@ -1000,6 +1534,18 @@ export const UnifiedVisitsWorkspace: React.FC<UnifiedVisitsWorkspaceProps> = ({
                         <AlertTriangle className="w-10 h-10 text-amber-500 mx-auto mb-3 animate-bounce" />
                         <span className="font-bold text-sm block text-slate-600">Tidak ada riwayat kunjungan</span>
                         <span className="text-xs text-slate-400 mt-1 block">Silakan ubah filter area atau cari dengan kata kunci lain</span>
+                        {allVisits.length === 0 && (
+                          <button
+                            onClick={() => {
+                              localStorage.removeItem("visits_cleared");
+                              localStorage.removeItem("visits_deleted_ids");
+                              window.location.reload();
+                            }}
+                            className="mt-4 px-4 py-2.5 bg-[#00529C] hover:bg-blue-800 text-white font-bold text-[11px] uppercase tracking-wider rounded-xl shadow cursor-pointer transition-all inline-flex items-center gap-1.5"
+                          >
+                            <span>Muat Ulang Data Simulasi</span>
+                          </button>
+                        )}
                       </td>
                     </tr>
                   )}
@@ -1060,10 +1606,10 @@ export const UnifiedVisitsWorkspace: React.FC<UnifiedVisitsWorkspaceProps> = ({
                 </div>
               )}
 
-              {/* Input: Setor Pokok */}
+              {/* Input: Setor Pokok + Alih Tagih */}
               <div>
-                <label className="block text-[10px] font-extrabold uppercase text-slate-550 mb-1.5 tracking-wider">
-                  Nominal Setor Pokok Hasil Kunjungan (Rp) <span className="text-red-500">*</span>
+                <label className="block text-[10px] font-extrabold uppercase text-slate-650 mb-1.5 tracking-wider font-sans">
+                  Nominal Setor Pokok + Alih Tagih (Rp) <span className="text-red-500">*</span>
                 </label>
                 <div className="relative">
                   <span className="absolute left-3.5 top-1/2 -translate-y-1/2 font-bold text-slate-400">Rp</span>
@@ -1078,7 +1624,29 @@ export const UnifiedVisitsWorkspace: React.FC<UnifiedVisitsWorkspaceProps> = ({
                 </div>
                 {editSetorPokok && !isNaN(parseFloat(editSetorPokok)) && (
                   <p className="mt-1 text-[9px] text-[#10b981] font-bold">
-                    Konfirmasi nominal: {formatRupiah(parseFloat(editSetorPokok))}
+                    Konfirmasi Pokok + AT: {formatRupiah(parseFloat(editSetorPokok))}
+                  </p>
+                )}
+              </div>
+
+              {/* Input: Bunga (Opsional) */}
+              <div>
+                <label className="block text-[10px] font-extrabold uppercase text-slate-650 mb-1.5 tracking-wider font-sans">
+                  Nominal Bunga (Rp) <span className="text-slate-400">• Opsional</span>
+                </label>
+                <div className="relative">
+                  <span className="absolute left-3.5 top-1/2 -translate-y-1/2 font-bold text-slate-400">Rp</span>
+                  <input 
+                    type="number"
+                    placeholder="Masukkan nominal bunga jika ada..."
+                    value={editBunga}
+                    onChange={(e) => setEditBunga(e.target.value)}
+                    className="w-full pl-9 pr-3 py-2.5 border border-slate-205 rounded-xl font-mono text-slate-800 font-bold outline-none focus:ring-2 focus:ring-[#00529C]"
+                  />
+                </div>
+                {editBunga && !isNaN(parseFloat(editBunga)) && (
+                  <p className="mt-1 text-[9px] text-blue-600 font-bold">
+                    Konfirmasi Bunga: {formatRupiah(parseFloat(editBunga))}
                   </p>
                 )}
               </div>
@@ -1167,11 +1735,11 @@ export const UnifiedVisitsWorkspace: React.FC<UnifiedVisitsWorkspaceProps> = ({
                   className="w-full px-3 py-2.5 bg-slate-50 border border-slate-205 rounded-xl text-slate-800 font-extrabold focus:bg-white focus:ring-2 focus:ring-[#00529C] outline-none text-xs cursor-pointer"
                   id="form-unit-select"
                 >
-                  {units.map((unit) => {
+                  {units.filter((unit) => !unit.isDeleted).map((unit) => {
                     const { code, cleanName } = getUnitDisplayInfo(unit);
                     return (
                       <option key={unit.id} value={unit.id}>
-                        {cleanName.replace(" PURWAKARTA", "")} ({code}) - {unit.fcName}
+                        👤 {unit.fcName} - {cleanName.replace(" PURWAKARTA", "")} ({code})
                       </option>
                     );
                   })}
@@ -1256,7 +1824,7 @@ export const UnifiedVisitsWorkspace: React.FC<UnifiedVisitsWorkspaceProps> = ({
                 {/* PIPELINE -> FC fills this in entirely by themselves as requested! */}
                 <div>
                   <label className="block text-[10px] font-extrabold uppercase text-slate-500 mb-1.5 tracking-wider">
-                    Jenis/Tipe Pipeline <span className="text-red-500">*</span>
+                    Jenis/Tipe Pipeline <span className="text-slate-400 font-normal">(opsional)</span>
                   </label>
                   <input 
                     type="text"
@@ -1265,7 +1833,6 @@ export const UnifiedVisitsWorkspace: React.FC<UnifiedVisitsWorkspaceProps> = ({
                     onChange={(e) => setFormPipeline(e.target.value)}
                     className="w-full px-3 py-2.5 bg-slate-50 border border-slate-205 rounded-xl text-slate-800 font-bold focus:bg-white focus:ring-2 focus:ring-[#00529C] outline-none text-xs"
                     id="form-pipeline-input"
-                    required
                   />
                 </div>
               </div>
@@ -1394,7 +1961,7 @@ export const UnifiedVisitsWorkspace: React.FC<UnifiedVisitsWorkspaceProps> = ({
                   >
                     {uniqueDates.map(dateStr => (
                       <option key={dateStr} value={dateStr}>
-                        {dateStr === "2026-06-14" ? `Hari Ini (14 Juni 2026)` : dateStr}
+                        {getIndoTodayLabelFull(dateStr)}
                       </option>
                     ))}
                   </select>
@@ -1485,6 +2052,120 @@ export const UnifiedVisitsWorkspace: React.FC<UnifiedVisitsWorkspaceProps> = ({
                 </button>
               </div>
 
+            </div>
+          </motion.div>
+        </div>
+      )}
+
+      {/* CUSTOM CONFIRM DELETE SINGLE VISIT MODAL (IFRAME SAFE) */}
+      {deletingVisitState && (
+        <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4">
+          <motion.div 
+            initial={{ opacity: 0, scale: 0.95, y: 15 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            className="bg-white rounded-3xl border border-slate-200 shadow-2xl w-full max-w-md p-6 space-y-4 font-sans text-slate-900"
+            id="delete-confirm-modal-container"
+          >
+            <div className="flex justify-between items-center pb-3 border-b border-slate-100">
+              <h3 className="font-extrabold text-rose-955 text-sm uppercase tracking-wider flex items-center gap-1.5 font-sans">
+                <AlertTriangle className="w-4.5 h-4.5 text-rose-600" />
+                Konfirmasi Hapus Kunjungan
+              </h3>
+              <button 
+                onClick={() => setDeletingVisitState(null)}
+                className="h-8 w-8 rounded-full hover:bg-slate-100 flex items-center justify-center text-slate-400 hover:text-slate-605 font-bold outline-none cursor-pointer"
+              >
+                ×
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <p className="text-xs text-slate-600 font-medium leading-relaxed">
+                Apakah Anda benar-benar yakin ingin menghapus seluruh data kunjungan/rencana kunjungan nasabah berikut?
+              </p>
+              <div className="p-3.5 bg-rose-50/50 border border-rose-100 rounded-2xl space-y-1 text-xs">
+                <div>Nama Nasabah: <strong className="font-extrabold text-slate-900">{deletingVisitState.customerName}</strong></div>
+                <div>No. Rekening: <strong className="font-mono text-slate-900">{deletingVisitState.accountNumber}</strong></div>
+                <div>Tanggal Kunjungan: <strong className="font-mono text-slate-900">{deletingVisitState.visitDate}</strong></div>
+                {deletingVisitState.setorPokok > 0 && (
+                  <div>Nominal Setoran: <strong className="font-mono text-emerald-700">{formatRupiah(deletingVisitState.setorPokok)}</strong></div>
+                )}
+                <div>Status: <span className={`font-bold select-none ${deletingVisitState.isRencana ? 'text-amber-700 bg-amber-50' : 'text-emerald-700 bg-emerald-50'} px-2 py-0.5 rounded-lg text-[10px]`}>{deletingVisitState.isRencana ? '📝 Rencana' : '✅ Terlaksana'}</span></div>
+              </div>
+              <p className="text-[10px] text-rose-600 font-bold leading-relaxed bg-rose-50/20 p-2 rounded-xl border border-rose-100/30">
+                ⚠️ PERHATIAN: Tindakan ini bersifat permanen dan data yang dihapus akan segera hilang dari database server Cloud Firestore.
+              </p>
+            </div>
+
+            <div className="flex justify-end space-x-2 pt-3 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setDeletingVisitState(null)}
+                className="px-4 py-3 bg-slate-100 hover:bg-slate-200 text-slate-700 font-extrabold uppercase rounded-xl tracking-wider text-[10.5px] cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={confirmDeleteVisit}
+                className="px-5 py-3 bg-rose-600 hover:bg-rose-700 text-white font-extrabold uppercase rounded-xl tracking-wider text-[10.5px] shadow-md hover:shadow-rose-100 cursor-pointer transition-all"
+              >
+                Ya, Hapus Data
+              </button>
+            </div>
+          </motion.div>
+        </div>
+      )}
+
+      {/* CUSTOM CONFIRM CLEAR ALL VISITS MODAL (IFRAME SAFE) */}
+      {isConfirmClearAllOpen && (
+        <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4">
+          <motion.div 
+            initial={{ opacity: 0, scale: 0.95, y: 15 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            className="bg-white rounded-3xl border border-slate-200 shadow-2xl w-full max-w-md p-6 space-y-4 font-sans text-slate-900"
+            id="clear-all-confirm-modal-container"
+          >
+            <div className="flex justify-between items-center pb-3 border-b border-slate-100">
+              <h3 className="font-extrabold text-rose-955 text-sm uppercase tracking-wider flex items-center gap-1.5 font-sans">
+                <AlertTriangle className="w-4.5 h-4.5 text-rose-600" />
+                Kosongkan Database Kunjungan
+              </h3>
+              <button 
+                onClick={() => setIsConfirmClearAllOpen(false)}
+                className="h-8 w-8 rounded-full hover:bg-slate-100 flex items-center justify-center text-slate-400 hover:text-slate-605 font-bold outline-none cursor-pointer"
+              >
+                ×
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <p className="text-xs text-slate-600 font-medium leading-relaxed">
+                Apakah Anda yakin ingin menghapus dan mengosongkan <strong className="text-rose-600 uppercase">Seluruh</strong> data riwayat kunjungan dari Firestore?
+              </p>
+              <p className="text-xs text-slate-500 leading-relaxed font-semibold">
+                Tindakan ini tidak dapat dibatalkan dan akan menyapu bersih semua riwayat serta data rencana kunjungan harian yang telah diisi oleh tim FC dari ke-22 Kantor Unit BRI Cabang Purwakarta.
+              </p>
+              <div className="p-3 bg-rose-50 border border-rose-150 rounded-2xl text-[10.5px] text-rose-700 font-bold leading-normal">
+                ⚠️ TINDAKAN TINGKAT DARURAT: Semua visualisasi diagram, statistik rincian unit, dsb. akan diatur ulang menjadi nol (0) seketika setelah penyelesaian proses ini.
+              </div>
+            </div>
+
+            <div className="flex justify-end space-x-2 pt-3 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setIsConfirmClearAllOpen(false)}
+                className="px-4 py-3 bg-slate-100 hover:bg-slate-200 text-slate-700 font-extrabold uppercase rounded-xl tracking-wider text-[10.5px] cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={confirmClearAllVisits}
+                className="px-5 py-3 bg-rose-600 hover:bg-rose-700 text-white font-extrabold uppercase rounded-xl tracking-wider text-[10.5px] shadow-md hover:shadow-rose-100 cursor-pointer transition-all"
+              >
+                Ya, Bersihkan Database
+              </button>
             </div>
           </motion.div>
         </div>

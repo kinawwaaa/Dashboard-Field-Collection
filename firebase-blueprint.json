@@ -25,14 +25,25 @@
       "type": "object",
       "properties": {
         "id": { "type": "string" },
-        "namaNasabah": { "type": "string" },
+        "namaDebitur": { "type": "string" },
         "nomorRekening": { "type": "string" },
         "unitKelolaan": { "type": "string" },
-        "os": { "type": "number" },
+        "sisaPokok": { "type": "number" },
+        "sisaBunga": { "type": "number" },
+        "saldoAlihTagih": { "type": "number" },
         "alamatRumah": { "type": "string" },
         "uploadedAt": { "type": "string" }
       },
-      "required": ["id", "namaNasabah", "nomorRekening", "unitKelolaan", "os", "alamatRumah"]
+      "required": ["id", "namaDebitur", "nomorRekening", "unitKelolaan", "sisaPokok", "alamatRumah"]
+    },
+    "LW325Chunk": {
+      "title": "LW325Chunk",
+      "description": "Standard chunk containing an array of LW325Pipeline data records",
+      "type": "object",
+      "properties": {
+        "data": { "type": "array" }
+      },
+      "required": ["data"]
     }
   },
   "firestore": {
@@ -43,6 +54,10 @@
     "/lw325_pipelines/{pipelineId}": {
       "schema": "LW325Pipeline",
       "description": "Stored pipeline debtors from file LW325"
+    },
+    "/lw325_chunks/{chunkId}": {
+      "schema": "LW325Chunk",
+      "description": "Portioned chunk storage for LW325 pipelines"
     }
   }
 }

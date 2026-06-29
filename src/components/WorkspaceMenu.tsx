@@ -1,7 +1,7 @@
 import React from 'react';
 import { motion } from 'motion/react';
 import { 
-  Database, 
+  Database,
   ClipboardList, 
   Trophy, 
   ChevronRight, 
@@ -9,11 +9,12 @@ import {
   Briefcase,
   Layers,
   Sparkles,
-  Trash2
+  Users,
+  Target
 } from 'lucide-react';
 
 interface WorkspaceMenuProps {
-  onSelectView: (view: 'pipeline-lw325' | 'unit-visits' | 'ranking-fc') => void;
+  onSelectView: (view: 'pipeline-lw325' | 'unit-visits' | 'rka-target' | 'ranking-fc' | 'unit-list') => void;
   onBackToLanding: () => void;
 }
 
@@ -60,8 +61,8 @@ export default function WorkspaceMenu({ onSelectView, onBackToLanding }: Workspa
         </div>
       </div>
 
-      {/* The 3 Interactive Boxes (Main Request) */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+      {/* The Interactive Boxes (Main Request) */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-6">
         
         {/* Card 1: Pipeline BO Purwakarta */}
         <motion.div
@@ -98,7 +99,7 @@ export default function WorkspaceMenu({ onSelectView, onBackToLanding }: Workspa
             <ChevronRight className="w-4 h-4 text-[#F7941D]" />
           </div>
         </motion.div>
-
+        
         {/* Card 2: Activities */}
         <motion.div
           whileHover={{ y: -6, scale: 1.02 }}
@@ -135,6 +136,42 @@ export default function WorkspaceMenu({ onSelectView, onBackToLanding }: Workspa
           </div>
         </motion.div>
 
+        {/* Card 3: RKA Target Kunjungan */}
+        <motion.div
+          whileHover={{ y: -6, scale: 1.02 }}
+          transition={{ duration: 0.2 }}
+          onClick={() => onSelectView('rka-target')}
+          className="bg-white hover:bg-[#00529C]/5 rounded-3xl border border-blue-150/80 shadow-sm p-6 cursor-pointer flex flex-col justify-between group transition-all min-h-[280px] relative overflow-hidden"
+        >
+          <div className="space-y-6">
+            {/* Box Header Icon */}
+            <div className="flex justify-between items-start">
+              <div className="bg-blue-50 p-3.5 rounded-2xl border border-sky-100 text-[#00529C] group-hover:bg-[#00529C] group-hover:text-white group-hover:border-blue-600 transition-colors">
+                <Target className="w-6 h-6" />
+              </div>
+              <span className="text-[9px] bg-[#F7941D]/20 text-[#a35e07] border border-[#F7941D]/35 uppercase font-black px-2 py-0.5 rounded-lg tracking-wider">
+                RKA TARGETS
+              </span>
+            </div>
+
+            {/* Box Titles */}
+            <div className="space-y-2">
+              <h3 className="text-base font-black text-slate-900 group-hover:text-[#00529C] uppercase tracking-wide transition-colors">
+                RKA Target Kunjungan
+              </h3>
+              <p className="text-slate-500 text-xs font-normal leading-relaxed">
+                Sistem monitoring RKA harian & bulanan petugas FC. Pantau target setoran Rp 150 Juta per bulan dan aktivitas 15 kunjungan debitur harian.
+              </p>
+            </div>
+          </div>
+
+          {/* Action indicator */}
+          <div className="mt-8 pt-4 border-t border-slate-100 flex items-center justify-between text-[11px] font-black text-[#00529C] uppercase tracking-wider group-hover:translate-x-1 transition-transform">
+            <span>Buka Target RKA</span>
+            <ChevronRight className="w-4 h-4 text-[#F7941D]" />
+          </div>
+        </motion.div>
+
         {/* Card 3: Ranking */}
         <motion.div
           whileHover={{ y: -6, scale: 1.02 }}
@@ -167,6 +204,42 @@ export default function WorkspaceMenu({ onSelectView, onBackToLanding }: Workspa
           {/* Action indicator */}
           <div className="mt-8 pt-4 border-t border-slate-100 flex items-center justify-between text-[11px] font-black text-amber-700 uppercase tracking-wider group-hover:translate-x-1 transition-transform">
             <span>Pantau Peringkat FC</span>
+            <ChevronRight className="w-4 h-4 text-[#F7941D]" />
+          </div>
+        </motion.div>
+
+        {/* Card 4: Daftar Petugas & Unit Kerja */}
+        <motion.div
+          whileHover={{ y: -6, scale: 1.02 }}
+          transition={{ duration: 0.2 }}
+          onClick={() => onSelectView('unit-list')}
+          className="bg-white hover:bg-slate-50/50 rounded-3xl border border-slate-205 shadow-sm p-6 cursor-pointer flex flex-col justify-between group transition-all min-h-[280px] relative overflow-hidden"
+        >
+          <div className="space-y-6">
+            {/* Box Header Icon */}
+            <div className="flex justify-between items-start">
+              <div className="bg-indigo-50 p-3.5 rounded-2xl border border-indigo-100 text-indigo-700 group-hover:bg-indigo-650 group-hover:text-white group-hover:border-indigo-700 transition-colors">
+                <Users className="w-6 h-6" />
+              </div>
+              <span className="text-[9px] bg-indigo-100 text-indigo-900 border border-indigo-200 uppercase font-black px-2 py-0.5 rounded-lg tracking-wider">
+                FC DIRECTORY
+              </span>
+            </div>
+
+            {/* Box Titles */}
+            <div className="space-y-2">
+              <h3 className="text-base font-black text-slate-900 group-hover:text-indigo-700 uppercase tracking-wide transition-colors">
+                Daftar Petugas & Unit
+              </h3>
+              <p className="text-slate-550 text-xs font-normal leading-relaxed">
+                Kelola daftar petugas Field Collector (FC) dan unit kerja. Anda bisa menambah petugas FC baru atau menghapus petugas yang dinonaktifkan.
+              </p>
+            </div>
+          </div>
+
+          {/* Action indicator */}
+          <div className="mt-8 pt-4 border-t border-slate-100 flex items-center justify-between text-[11px] font-black text-indigo-700 uppercase tracking-wider group-hover:translate-x-1 transition-transform">
+            <span>Kelola Daftar Petugas</span>
             <ChevronRight className="w-4 h-4 text-[#F7941D]" />
           </div>
         </motion.div>

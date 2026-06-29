@@ -27,8 +27,8 @@ export default function RankingFCWorkspace({ units, onBackToMenu, formatRupiah }
 
   // Map units to FC ranking objects
   const fcRankings = React.useMemo(() => {
-    return units.map(unit => {
-      const amount = unit.cumulativePayments;
+    return units.filter(unit => !unit.isDeleted).map(unit => {
+      const amount = Number(unit.cumulativePayments) || 0;
       let rank: 'A' | 'B' | 'C' | 'D' = 'D';
 
       if (amount > 150000000) {
@@ -47,7 +47,7 @@ export default function RankingFCWorkspace({ units, onBackToMenu, formatRupiah }
         unitName: unit.name,
         amount: amount,
         rank: rank,
-        visitCount: unit.cumulativeVisits
+        visitCount: Number(unit.cumulativeVisits) || 0
       };
     });
   }, [units]);

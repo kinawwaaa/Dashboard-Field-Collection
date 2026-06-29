@@ -1,7 +1,28 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+    // 1. Global Safety Net
     match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Units Collection Rules
+    match /units/{unitId} {
+      allow read, write: if true;
+    }
+
+    // 3. Visits Collection Rules
+    match /visits/{visitId} {
+      allow read, write: if true;
+    }
+
+    // 4. LW325 Pipelines Collection Rules
+    match /lw325_pipelines/{pipelineId} {
+      allow read, write: if true;
+    }
+
+    // 5. LW325 Chunks Collection Rules
+    match /lw325_chunks/{chunkId} {
       allow read, write: if true;
     }
   }

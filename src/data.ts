@@ -19,6 +19,7 @@ export interface UnitFC {
   todayPayments: number; // Payments collected today in Rupiah
   todayVisits: number; // Visits made today
   debtors: Debtor[];
+  isDeleted?: boolean;
 }
 
 export const UNIT_CODES: Record<string, string> = {
@@ -36,14 +37,12 @@ export const UNIT_CODES: Record<string, string> = {
   "unit-12": "4359", // Pasawahan
   "unit-13": "4360", // Pasawahan
   "unit-14": "3293", // Plered
-  "unit-15": "3290", // Purwakarta I
-  "unit-16": "3291", // Purwakarta II
-  "unit-17": "3292", // Purwakarta III
+  "unit-15": "3290", // Purwakarta Kota I
+  "unit-16": "3291", // Purwakarta Kota II
+  "unit-17": "3292", // Purwakarta Kota III
   "unit-18": "3294", // Purwakarta Selatan
   "unit-19": "4354", // Sukatani
-  "unit-20": "4356", // Tegalwaru
-  "unit-21": "4357", // Wanayasa
-  "unit-22": "4358"  // Wanayasa
+  "unit-20": "4357"  // Wanayasa
 };
 
 export const purwakartaBranchData: UnitFC[] = [
@@ -61,24 +60,25 @@ export const purwakartaBranchData: UnitFC[] = [
   { id: "unit-12", name: "BRI Unit Pasawahan", fcName: "Reka Siti Fatimah", fcPhone: "0812-3456-8012", totalOS: 915000000, cumulativePayments: 0, cumulativeVisits: 0, todayPayments: 0, todayVisits: 0, debtors: [] },
   { id: "unit-13", name: "BRI Unit Pasawahan", fcName: "Samsudin", fcPhone: "0812-3456-8013", totalOS: 915000000, cumulativePayments: 0, cumulativeVisits: 0, todayPayments: 0, todayVisits: 0, debtors: [] },
   { id: "unit-14", name: "BRI Unit Plered", fcName: "Fajar Darussalam", fcPhone: "0812-3456-8014", totalOS: 1850000000, cumulativePayments: 0, cumulativeVisits: 0, todayPayments: 0, todayVisits: 0, debtors: [] },
-  { id: "unit-15", name: "BRI Unit Purwakarta I", fcName: "Moch. Hilmi Shidiq", fcPhone: "0812-3456-8015", totalOS: 1450000000, cumulativePayments: 0, cumulativeVisits: 0, todayPayments: 0, todayVisits: 0, debtors: [] },
-  { id: "unit-16", name: "BRI Unit Purwakarta II", fcName: "Dudi Guntara", fcPhone: "0812-3456-8016", totalOS: 1320000000, cumulativePayments: 0, cumulativeVisits: 0, todayPayments: 0, todayVisits: 0, debtors: [] },
-  { id: "unit-17", name: "BRI Unit Purwakarta III", fcName: "Zahwa Fahira", fcPhone: "0812-3456-8017", totalOS: 1250000000, cumulativePayments: 0, cumulativeVisits: 0, todayPayments: 0, todayVisits: 0, debtors: [] },
+  { id: "unit-15", name: "BRI Unit Purwakarta Kota I", fcName: "Moch. Hilmi Shidiq", fcPhone: "0812-3456-8015", totalOS: 1450000000, cumulativePayments: 0, cumulativeVisits: 0, todayPayments: 0, todayVisits: 0, debtors: [] },
+  { id: "unit-16", name: "BRI Unit Purwakarta Kota II", fcName: "Dudi Guntara", fcPhone: "0812-3456-8016", totalOS: 1320000000, cumulativePayments: 0, cumulativeVisits: 0, todayPayments: 0, todayVisits: 0, debtors: [] },
+  { id: "unit-17", name: "BRI Unit Purwakarta Kota III", fcName: "Zahwa Fahira", fcPhone: "0812-3456-8017", totalOS: 1250000000, cumulativePayments: 0, cumulativeVisits: 0, todayPayments: 0, todayVisits: 0, debtors: [] },
   { id: "unit-18", name: "BRI Unit Purwakarta Selatan", fcName: "Dinda Mirtha Maharani", fcPhone: "0812-3456-8018", totalOS: 1550000000, cumulativePayments: 0, cumulativeVisits: 0, todayPayments: 0, todayVisits: 0, debtors: [] },
   { id: "unit-19", name: "BRI Unit Sukatani", fcName: "Adi Putradana", fcPhone: "0812-3456-8019", totalOS: 1210000000, cumulativePayments: 0, cumulativeVisits: 0, todayPayments: 0, todayVisits: 0, debtors: [] },
-  { id: "unit-20", name: "BRI Unit Tegalwaru", fcName: "Moh. Fikri Fadilah", fcPhone: "0812-3456-8020", totalOS: 960000000, cumulativePayments: 0, cumulativeVisits: 0, todayPayments: 0, todayVisits: 0, debtors: [] },
-  { id: "unit-21", name: "BRI Unit Wanayasa", fcName: "Fauzan Ilham", fcPhone: "0812-3456-8021", totalOS: 850000000, cumulativePayments: 0, cumulativeVisits: 0, todayPayments: 0, todayVisits: 0, debtors: [] },
-  { id: "unit-22", name: "BRI Unit Wanayasa", fcName: "Reza Pratama", fcPhone: "0812-3456-8022", totalOS: 850000000, cumulativePayments: 0, cumulativeVisits: 0, todayPayments: 0, todayVisits: 0, debtors: [] }
+  { id: "unit-20", name: "BRI Unit Wanayasa", fcName: "Fauzan Ilham", fcPhone: "0812-3456-8021", totalOS: 850000000, cumulativePayments: 0, cumulativeVisits: 0, todayPayments: 0, todayVisits: 0, debtors: [] }
 ];
 
 export interface LW325Pipeline {
   id: string;
-  namaNasabah: string;
+  namaDebitur: string;
   nomorRekening: string;
   unitKelolaan: string;
-  os: number;
+  sisaPokok: number;
+  sisaBunga: number;
+  saldoAlihTagih: number;
   alamatRumah: string;
   uploadedAt?: string;
+  tanggal?: string;
 }
 
 export const defaultLW325Data: LW325Pipeline[] = [];
